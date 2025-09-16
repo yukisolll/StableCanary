@@ -358,7 +358,7 @@ export default function TradingDashboard() {
                                 </Badge>
                               </td>
                               <td className="p-4 font-mono">{trade.amount}</td>
-                              <td className="p-4 font-mono">${trade.price.toFixed(4)}</td>
+                              <td className="p-4 font-mono">${typeof trade.price === 'number' ? trade.price.toFixed(4) : parseFloat(trade.price).toFixed(4)}</td>
                               <td className="p-4">
                                 <Badge variant={trade.status === 'Success' ? 'default' : 'destructive'}>
                                   {trade.status}

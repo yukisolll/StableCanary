@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { storage } from '../storage';
 
 interface PriceData {
   usdc: number;
@@ -42,6 +43,7 @@ export class TradingBotService {
   private emaHistory = { usdc: [] as number[], usdt: [] as number[] };
   private consecutiveSignals = 0;
   private currentSignal = 'MONITORING';
+  private lastSignal = 'MONITORING';
   private logs: LogEntry[] = [];
   private totalTrades = 0;
 
@@ -171,16 +173,22 @@ export class TradingBotService {
     if (shouldTradeUsdtToUsdc) {
       signal = 'USDT→USDC';
       nextAction = 'USDT → USDC';
-      this.consecutiveSignals++;
     } else if (shouldTradeUsdcToUsdt) {
       signal = 'USDC→USDT';
       nextAction = 'USDC → USDT';
+    }
+    
+    // Fix consecutive counting logic - only count same signal type
+    if (signal === this.lastSignal && signal !== 'MONITORING') {
       this.consecutiveSignals++;
+    } else if (signal !== 'MONITORING') {
+      this.consecutiveSignals = 1; // Reset to 1 for new signal type
     } else {
-      this.consecutiveSignals = 0;
+      this.consecutiveSignals = 0; // Reset when monitoring
     }
     
     this.currentSignal = signal;
+    this.lastSignal = signal;
     
     return {
       signal,
@@ -223,6 +231,86 @@ export class TradingBotService {
     }
   }
 
+  private async processIterationDemo() {
+    try {
+      this.lastCheck = new Date();
+      this.log('Running demo iteration - simulating price data...');
+      
+      // Generate simulated prices around $1.00 with small variations
+      const basePrice = 1.0;
+      const usdcVariation = (Math.random() - 0.5) * 0.01; // ±0.5% variation
+      const usdtVariation = (Math.random() - 0.5) * 0.01; // ±0.5% variation
+      
+      const prices = {
+        usdc: basePrice + usdcVariation,
+        usdt: basePrice + usdtVariation,
+        timestamp: new Date()
+      };
+      
+      this.priceHistory.push(prices);
+      
+      if (this.priceHistory.length > 10) {
+        this.priceHistory.shift();
+      }
+      
+      this.log(`Demo prices - USDC: $${prices.usdc.toFixed(6)}, USDT: $${prices.usdt.toFixed(6)}`);
+      
+      const usdcDeviation = this.calculateDeviation(prices.usdc);
+      const usdtDeviation = this.calculateDeviation(prices.usdt);
+      
+      this.log(`Demo deviations - USDC: ${usdcDeviation.toFixed(6)}, USDT: ${usdtDeviation.toFixed(6)}`);
+      
+      const deviationData = this.updateEMA(usdcDeviation, usdtDeviation);
+      const tradingSignal = this.checkTradingConditions(deviationData.usdcEMA, deviationData.usdtEMA);
+      
+      this.log(`Demo signal: ${tradingSignal.signal} (${tradingSignal.consecutive}/${this.CONSECUTIVE_REQUIRED})`);
+      
+      if (tradingSignal.consecutive >= this.CONSECUTIVE_REQUIRED) {
+        const reason = `Demo ${tradingSignal.signal} - USDT dev: ${usdtDeviation.toFixed(6)}, USDC dev: ${usdcDeviation.toFixed(6)}`;
+        await this.executeTradeDemo(tradingSignal.signal, reason);
+      }
+      
+    } catch (error) {
+      this.log(`Error in demo iteration: ${error instanceof Error ? error.message : String(error)}`, 'error');
+    }
+  }
+
+  private async executeTradeDemo(tradeType: string, reason: string) {
+    try {
+      this.log(`Demo trade execution: ${tradeType}`, 'warning');
+      this.log(`Demo reason: ${reason}`);
+      
+      // Simulate trade execution
+      const response = {
+        success: true,
+        transaction: `demo_0x${Math.random().toString(16).substr(2, 8)}`,
+        timestamp: new Date().toISOString()
+      };
+      
+      // Persist demo trade to storage
+      const currentPrice = this.priceHistory.length > 0 ? this.priceHistory[this.priceHistory.length - 1] : null;
+      const tradePrice = tradeType.includes('USDT') ? (currentPrice?.usdt || 1.0) : (currentPrice?.usdc || 1.0);
+      
+      await storage.createTrade({
+        type: tradeType,
+        amount: '100',
+        price: tradePrice.toString(),
+        status: 'success',
+        reason: `Demo: ${reason}`,
+        transactionHash: response.transaction
+      });
+      
+      this.totalTrades++;
+      this.consecutiveSignals = 0;
+      this.lastSignal = 'MONITORING'; // Reset signal tracking after trade
+      
+      this.log(`Demo trade successful: ${response.transaction}`, 'success');
+      
+    } catch (error) {
+      this.log(`Demo trade failed: ${error instanceof Error ? error.message : String(error)}`, 'error');
+    }
+  }
+
   private async executeTrade(tradeType: string, reason: string) {
     try {
       this.log(`Executing trade: ${tradeType}`, 'warning');
@@ -235,8 +323,22 @@ export class TradingBotService {
         timestamp: new Date().toISOString()
       };
       
+      // Persist trade to storage
+      const currentPrice = this.priceHistory.length > 0 ? this.priceHistory[this.priceHistory.length - 1] : null;
+      const tradePrice = tradeType.includes('USDT') ? (currentPrice?.usdt || 1.0) : (currentPrice?.usdc || 1.0);
+      
+      await storage.createTrade({
+        type: tradeType,
+        amount: '100',
+        price: tradePrice.toString(),
+        status: 'success',
+        reason: reason,
+        transactionHash: response.transaction
+      });
+      
       this.totalTrades++;
       this.consecutiveSignals = 0;
+      this.lastSignal = 'MONITORING'; // Reset signal tracking after trade
       
       this.log(`Trade successful: ${response.transaction}`, 'success');
       
@@ -250,12 +352,24 @@ export class TradingBotService {
       return { message: 'Bot is already running' };
     }
 
-    if (!this.RECALL_API_URL || !this.RECALL_API_KEY) {
-      throw new Error('Missing required environment variables: RECALL_API_URL and RECALL_API_KEY');
-    }
-
     this.isRunning = true;
     this.startTime = new Date();
+    
+    if (!this.RECALL_API_URL || !this.RECALL_API_KEY) {
+      this.log('Bot started in demo mode - missing API credentials', 'warning');
+      this.log('Configure RECALL_API_URL and RECALL_API_KEY environment variables for live trading', 'info');
+      
+      // Start in demo mode with simulated data
+      this.intervalId = setInterval(() => {
+        this.processIterationDemo();
+      }, 30000);
+      
+      // Initial demo iteration
+      await this.processIterationDemo();
+      
+      return { message: 'Bot started in demo mode - configure API credentials for live trading' };
+    }
+    
     this.log('Bot started - monitoring every 30 seconds', 'success');
     
     // Initial check
